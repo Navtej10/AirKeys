@@ -18,41 +18,20 @@ airkeys/
 ├── models/                 # (created by setup_model.py)
 ├── evaluate_session.py     # scores a logged session against ground truth
 ├── data/
-│   ├── calibration.json    # (created by --calibrate, Mode 1 only)
-│   └── sessions/           # (created by --run / overlay_main) per-session logs (CSV)
+│   ├── calibration.json    # (created by --calibrate)
+│   └── sessions/           # (created by --run) per-session logs (CSV)
 └── src/
     ├── config.py           # ALL tunable thresholds live here
     ├── hand_tracker.py      # MediaPipe HandLandmarker wrapper (shared by both modes)
     ├── keystroke_output.py   # optional OS keystroke injection (pynput, shared)
     ├── session_logger.py      # CSV logging of every detected tap/click (shared)
-    ├── main.py                 # Mode 1 entry point (--calibrate / --run)
-    ├── tap_detector.py          # Mode 1: velocity-signature tap state machine
-    ├── key_mapper.py             # Mode 1: (x,y) -> QWERTY char via calibration
-    ├── visualizer.py               # Mode 1: debug overlay (dev aid)
-    ├── overlay_main.py              # Mode 2 entry point
-    ├── overlay_keyboard.py           # Mode 2: fixed on-screen keyboard layout + drawing
-    └── gesture_detector.py            # Mode 2: pinch/dwell click detection
+    ├── main.py                 # Entry point (--calibrate / --run)
+    ├── tap_detector.py          # Velocity-signature tap state machine
+    ├── key_mapper.py             # (x,y) -> QWERTY char via calibration
+    └── visualizer.py               # Debug overlay (dev aid)
 ```
 
-## Two modes
-
-This repo now has two independent typing modes, sharing the same hand-
-tracking, keystroke-output, and logging code underneath:
-
-| | Mode 1: Desk-tap (original) | Mode 2: On-screen overlay |
-|---|---|---|
-| Camera position | Downward-facing, watching a bare desk | Normal, forward-facing (your laptop's built-in webcam works as-is) |
-| Calibration | Required (`--calibrate`) | None — keys are at fixed screen positions |
-| Interaction | Tap an invisible surface | Hover pointer finger over an on-screen key, pinch (or dwell) to click |
-| Visual guide while typing | None (muscle memory / printed reference) | Yes — you watch the keyboard drawn on screen |
-| Entry point | `python -m src.main` | `python -m src.overlay_main` |
-
-Pick Mode 2 if you don't have a way to angle a camera down at a desk
-surface. It trades away the "no visual guide" goal in exchange for working
-with hardware you already have in its normal position.
-
-## Mode 1: Desk-tap setup
-
+## Setup
 
 ```bash
 cd airkeys
@@ -92,39 +71,6 @@ python -m src.main --run --inject     # ALSO sends them as real OS keystrokes
 Start without `--inject` first. Watch the console output and the debug
 overlay (red flash circles = detected taps) to sanity-check accuracy before
 letting it type into a real text field.
-
-## Mode 2: On-screen overlay usage
-
-No calibration step. From the same setup as above:
-
-```bash
-python -m src.overlay_main              # logs detected clicks, doesn't type
-python -m src.overlay_main --inject     # also sends real OS keystrokes
-```
-
-A semi-transparent QWERTY keyboard is drawn over your live webcam feed.
-Move your hand so your **index fingertip** (the pointer) hovers over the
-key you want — it highlights orange — then **pinch your thumb and index
-finger together** to click it. It flashes green and registers.
-
-- Bottom row has `BACKSPACE`, a wide `SPACE`, and `ENTER`.
-- Session CSVs are written to `data/sessions/` exactly like Mode 1, so
-  `evaluate_session.py` works unchanged on Mode 2 sessions too.
-- If pinching feels unreliable, try dwell mode instead — hold your pointer
-  finger still over a key for a moment instead of pinching. Set
-  `config.CLICK_MODE = "dwell"` (and tune `config.DWELL_TIME_S`).
-
-### Tuning Mode 2
-
-- `PINCH_CLOSE_DIST` / `PINCH_OPEN_DIST` in `config.py` — if clicks fire
-  too easily (fingers don't need to fully touch), lower `PINCH_CLOSE_DIST`.
-  If pinches aren't registering at all, raise it. The gap between the two
-  thresholds (hysteresis) prevents one pinch from firing multiple clicks;
-  don't set them equal.
-- `OVERLAY_TOP` / `OVERLAY_BOTTOM` / `OVERLAY_LEFT` / `OVERLAY_RIGHT` —
-  reposition/resize the keyboard on screen if it's overlapping your hand's
-  natural resting position awkwardly.
-- `CLICK_REFRACTORY_S` — raise if a single click is registering twice.
 
 ## Measuring accuracy objectively
 

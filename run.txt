@@ -1,0 +1,13 @@
+Calibrate (Default RTMPose):
+python -m src.main --calibrate --laptop
+
+Run (Default RTMPose):
+python -m src.main --run --laptop
+
+
+
+Calibrate (MediaPipe):
+python -m src.main --calibrate --laptop --tracker mediapipe
+
+Run (MediaPipe):
+python -m src.main --run --laptop --tracker mediapipe

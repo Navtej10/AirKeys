@@ -27,6 +27,7 @@ TARGET_FPS = 30
 # Hand tracking (MediaPipe HandLandmarker)
 # ---------------------------------------------------------------------------
 NUM_HANDS = 2
+TRACKER_BACKEND = "rtmpose" # "rtmpose" | "mediapipe"
 MIN_HAND_DETECTION_CONFIDENCE = 0.5
 MIN_HAND_PRESENCE_CONFIDENCE = 0.5
 MIN_TRACKING_CONFIDENCE = 0.5
@@ -107,46 +108,17 @@ DEFAULT_KEY_PITCH_Y = 0.09
 INJECT_KEYSTROKES = False
 
 # ---------------------------------------------------------------------------
-# On-screen overlay mode (Mode 2: watch the screen, hover + pinch-click)
+# Laptop Mode Calibration (Perspective)
 # ---------------------------------------------------------------------------
-# Unlike the desk-tap mode above, this mode needs NO calibration -- the
-# keyboard is drawn at fixed positions on screen, and you interact with it
-# by moving your hand in front of a normal, forward-facing webcam (i.e. your
-# laptop's built-in camera in its normal upright position).
+# When using laptop mode, we only calibrate the 4 corners to establish a perspective transform.
+LAPTOP_CALIBRATION_KEYS = ['1', '0', 'z', '/']
 
-# Which fingertip acts as the on-screen pointer/cursor.
-POINTER_FINGER = "index"
-# Which fingertip pinches against the pointer finger to register a "click".
-PINCH_FINGER = "thumb"
-
-# Click trigger mode: "pinch" (bring pointer+pinch fingers together) or
-# "dwell" (hold the pointer over a key for DWELL_TIME_S without pinching).
-CLICK_MODE = "pinch"
-
-# Pinch-click thresholds, in normalized landmark-distance units (same scale
-# as x/y, i.e. roughly fraction-of-frame-width). Hysteresis (two separate
-# thresholds) avoids rapid double-fires right at the boundary.
-PINCH_CLOSE_DIST = 0.045   # fingers closer than this = "pinched"
-PINCH_OPEN_DIST = 0.09     # fingers must separate past this to re-arm
-
-# Dwell-click settings (only used if CLICK_MODE == "dwell").
-DWELL_TIME_S = 0.6
-
-# Minimum time between two clicks from the same hand, regardless of mode.
-CLICK_REFRACTORY_S = 0.25
-
-# Overlay keyboard layout, in NORMALIZED frame coordinates (0-1), matching
-# the coordinate space MediaPipe landmarks already use -- avoids pixel/
-# normalized unit-mixing bugs. Keys are laid out as an even grid within
-# this bounding box; tweak these margins to reposition/resize the keyboard
-# on screen without touching drawing code.
-OVERLAY_LEFT = 0.05
-OVERLAY_RIGHT = 0.95
-OVERLAY_TOP = 0.45
-OVERLAY_BOTTOM = 0.95
-OVERLAY_KEY_GAP = 0.004  # normalized gap between key rectangles
-
-# Extra non-character keys appended as a final row (space bar is wide,
-# backspace is normal width). Handled specially by keystroke_output.py.
-OVERLAY_EXTRA_ROW = ["BACKSPACE", "SPACE", "SPACE", "SPACE", "ENTER"]
+# Logical coordinates for each row (row_offset_x, row_offset_y). 
+# Keys in each row are spaced by 1.0 unit horizontally.
+QWERTY_LOGICAL_LAYOUT = {
+    0: (0.0, 0.0),      # 1234567890
+    1: (0.5, 1.0),      # qwertyuiop
+    2: (0.75, 2.0),     # asdfghjkl;
+    3: (1.25, 3.0),     # zxcvbnm,./
+}
 

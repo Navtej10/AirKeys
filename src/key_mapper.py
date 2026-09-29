@@ -21,6 +21,9 @@ import os
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+import cv2
+import numpy as np
+
 from . import config
 
 
@@ -38,13 +41,19 @@ class KeyMapper:
     # ------------------------------------------------------------------
     # Calibration
     # ------------------------------------------------------------------
-    def build_from_calibration_taps(self, taps: Dict[str, Tuple[float, float]]):
+    def build_from_calibration_taps(self, taps: Dict[str, Tuple[float, float]], is_laptop: bool = False):
         """
-        taps: mapping of character -> (x, y) recorded during guided
-        calibration. Any keys not present fall back to an extrapolated
-        position based on DEFAULT_KEY_PITCH_X/Y and neighboring rows.
+        taps: mapping of character -> (x, y) recorded during guided calibration.
+        If is_laptop is True, taps must contain the 4 corners in LAPTOP_CALIBRATION_KEYS
+        and we build the layout via perspective transform.
+        Otherwise, any keys not present fall back to an extrapolated position.
         """
         self.key_centers = []
+        
+        if is_laptop:
+            self._build_laptop_perspective(taps)
+            return
+
         for row_idx, row in enumerate(config.QWERTY_ROWS):
             for col_idx, char in enumerate(row):
                 if char in taps:
@@ -52,6 +61,42 @@ class KeyMapper:
                 else:
                     x, y = self._extrapolate(row_idx, col_idx, taps)
                 self.key_centers.append(KeyCenter(char=char, x=x, y=y))
+
+    def _get_logical_pos(self, char: str) -> Optional[Tuple[float, float]]:
+        for row_idx, row in enumerate(config.QWERTY_ROWS):
+            if char in row:
+                col_idx = row.index(char)
+                offset_x, offset_y = config.QWERTY_LOGICAL_LAYOUT[row_idx]
+                return (offset_x + col_idx, offset_y)
+        return None
+
+    def _build_laptop_perspective(self, taps: Dict[str, Tuple[float, float]]):
+        """Builds all keys based on the 4 corner calibration taps using homography."""
+        req_keys = config.LAPTOP_CALIBRATION_KEYS
+        if not all(k in taps for k in req_keys):
+            print("Missing some corner keys for laptop perspective calibration!")
+            return
+
+        src_pts = []
+        dst_pts = []
+        for k in req_keys:
+            lx, ly = self._get_logical_pos(k)
+            src_pts.append([lx, ly])
+            dst_pts.append([taps[k][0], taps[k][1]])
+            
+        src_pts = np.array(src_pts, dtype=np.float32)
+        dst_pts = np.array(dst_pts, dtype=np.float32)
+
+        H = cv2.getPerspectiveTransform(src_pts, dst_pts)
+
+        for row_idx, row in enumerate(config.QWERTY_ROWS):
+            for col_idx, char in enumerate(row):
+                lx, ly = self._get_logical_pos(char)
+                pt = np.array([[[lx, ly]]], dtype=np.float32)
+                transformed_pt = cv2.perspectiveTransform(pt, H)
+                x, y = transformed_pt[0][0]
+                self.key_centers.append(KeyCenter(char=char, x=float(x), y=float(y)))
+
 
     def _extrapolate(
         self, row_idx: int, col_idx: int, taps: Dict[str, Tuple[float, float]]
