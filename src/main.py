@@ -16,6 +16,7 @@ import time
 import cv2
 
 from . import config
+from .audio_tap import AudioTapMonitor
 from .camera import CameraSource
 from .hand_tracker import HandTracker
 from .tap_detector import TapDetector
@@ -51,8 +52,12 @@ def run_calibration(is_laptop: bool):
         calibration_keys = [c for row in config.QWERTY_ROWS for c in row]
     recorded = {}
 
-    with HandTracker() as tracker, open_camera(is_laptop=is_laptop) as cap:
-        detector = TapDetector()
+    with (
+        HandTracker() as tracker,
+        AudioTapMonitor(enabled=config.AUDIO_ENABLED) as audio_monitor,
+        open_camera(is_laptop=is_laptop) as cap,
+    ):
+        detector = TapDetector(audio_monitor=audio_monitor)
         viz = Visualizer()
         key_idx = 0
         start_time = time.time()
@@ -92,6 +97,7 @@ def run_calibration(is_laptop: bool):
                 else:
                     hud = [
                         f"Tap key: '{calibration_keys[key_idx]}'  ({key_idx + 1}/{len(calibration_keys)})",
+                        f"audio: {audio_monitor.status_label()}",
                         "SPACE = skip this key   q = abort",
                     ]
                 frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
@@ -127,8 +133,13 @@ def run_live(inject: bool, is_laptop: bool):
 
     config.INJECT_KEYSTROKES = inject
 
-    with HandTracker() as tracker, SessionLogger() as session_log, open_camera(is_laptop=is_laptop) as cap:
-        detector = TapDetector()
+    with (
+        HandTracker() as tracker,
+        AudioTapMonitor(enabled=config.AUDIO_ENABLED) as audio_monitor,
+        SessionLogger() as session_log,
+        open_camera(is_laptop=is_laptop) as cap,
+    ):
+        detector = TapDetector(audio_monitor=audio_monitor)
         viz = Visualizer()
         start_time = time.time()
         typed_buffer = []
@@ -149,7 +160,13 @@ def run_live(inject: bool, is_laptop: bool):
                     char, dist = match if match is not None else (None, None)
 
                     session_log.log_tap(
-                        tap.hand_label, tap.finger_name, tap.x, tap.y, char, dist
+                        tap.hand_label,
+                        tap.finger_name,
+                        tap.x,
+                        tap.y,
+                        char,
+                        dist,
+                        fusion_mode=tap.fusion_mode,
                     )
 
                     if char is None:
@@ -158,12 +175,14 @@ def run_live(inject: bool, is_laptop: bool):
                     typed_buffer.append(char)
                     typed_buffer[:] = typed_buffer[-40:]
                     print(f"tap -> '{char}'  (dist={dist:.3f}, "
-                          f"hand={tap.hand_label}, finger={tap.finger_name})")
+                          f"hand={tap.hand_label}, finger={tap.finger_name}, "
+                          f"mode={tap.fusion_mode})")
                     if inject:
                         keystroke_output.type_character(char)
 
                 hud = [
                     f"hands detected: {result.num_hands_detected}",
+                    f"audio: {audio_monitor.status_label()}",
                     f"buffer: {''.join(typed_buffer)}",
                     f"keystroke injection: {'ON' if inject else 'OFF (log only)'}",
                     "q = quit",
@@ -199,12 +218,19 @@ def main():
         "--camera",
         help="Camera index (e.g. 0, 1) or video/stream URL (default from config)",
     )
+    parser.add_argument(
+        "--no-audio",
+        action="store_true",
+        help="Disable microphone acoustic tap fusion and run in vision-only mode",
+    )
     args = parser.parse_args()
 
     if args.tracker:
         config.TRACKER_BACKEND = args.tracker
     if args.camera is not None:
         config.CAMERA_SOURCE = args.camera
+    if args.no_audio:
+        config.AUDIO_ENABLED = False
 
     if args.calibrate:
         run_calibration(is_laptop=args.laptop)

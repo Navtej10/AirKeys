@@ -97,6 +97,27 @@ HAND_TAP_SUPPRESSION_S = 0.065
 VELOCITY_SMOOTHING_WINDOW = 3
 
 # ---------------------------------------------------------------------------
+# Acoustic tap detection & Vision-Audio fusion
+# ---------------------------------------------------------------------------
+AUDIO_ENABLED = True
+AUDIO_SAMPLE_RATE = 44100
+AUDIO_BLOCK_SIZE = 512  # ~11.6 ms per block at 44.1 kHz
+AUDIO_PREEMPHASIS = 0.92
+AUDIO_SNR_THRESHOLD = 4.0
+AUDIO_MIN_ABS_RMS = 0.008
+AUDIO_MIN_CREST_FACTOR = 2.0
+AUDIO_REFRACTORY_S = 0.045
+AUDIO_MAX_NOISE_FLOOR = 0.05  # Above this, treat mic as too noisy -> vision-only
+AUDIO_MATCH_WINDOW_BEFORE_S = 0.075
+AUDIO_MATCH_WINDOW_AFTER_S = 0.065
+
+# When audio fusion is active, allow slightly lower vision downward velocity
+# if corroborated by a matching acoustic transient; require a stronger
+# vision-only spike to override when no acoustic transient is matched.
+TAP_FUSION_REL_DOWN_VELOCITY_THRESHOLD = 1.35
+TAP_VISION_OVERRIDE_MULTIPLIER = 1.8
+
+# ---------------------------------------------------------------------------
 # Layout / calibration
 # ---------------------------------------------------------------------------
 # Standard QWERTY rows used to drive the guided calibration sequence.

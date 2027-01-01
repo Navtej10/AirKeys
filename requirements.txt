@@ -2,3 +2,4 @@ opencv-python>=4.9,<5
 mediapipe>=0.10,<0.11
 numpy>=1.24
 pynput>=1.7
+sounddevice>=0.4

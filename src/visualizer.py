@@ -79,7 +79,8 @@ class Visualizer:
             still_recent.append((event, seen_at))
             px, py = int(event.x * w), int(event.y * h)
             radius = int(10 + 40 * (age / _TAP_FLASH_DURATION_S))
-            cv2.circle(frame, (px, py), radius, (0, 0, 255), 2)
+            ring_color = (0, 220, 0) if event.audio_confirmed else (0, 80, 255)
+            cv2.circle(frame, (px, py), radius, ring_color, 2)
         self._recent_taps = still_recent
 
         # HUD text
