@@ -17,13 +17,20 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
 from .. import config
-from .base import BaseHandTracker, Fingertip, FrameResult
+from .base import (
+    BaseHandTracker,
+    Fingertip,
+    FrameResult,
+    HandSkeleton,
+    Landmark,
+    build_hand_outputs,
+)
 
 
 class MediaPipeTracker(BaseHandTracker):
     """
-    Wraps MediaPipe HandLandmarker in VIDEO mode and extracts fingertip
-    landmarks per frame. Call `process(frame_bgr, timestamp_ms)` per frame.
+    Wraps MediaPipe HandLandmarker in VIDEO mode and extracts full 21-point
+    hand skeletons plus enriched fingertip landmarks per frame.
     """
 
     def __init__(self, model_path: Optional[str] = None):
@@ -60,30 +67,27 @@ class MediaPipeTracker(BaseHandTracker):
         result = self._landmarker.detect_for_video(mp_image, timestamp_ms)
 
         fingertips: List[Fingertip] = []
+        hands: List[HandSkeleton] = []
         now = time.time()
 
         if result.hand_landmarks:
-            for hand_idx, landmarks in enumerate(result.hand_landmarks):
+            for hand_idx, raw_landmarks in enumerate(result.hand_landmarks):
                 hand_label = "Unknown"
                 if result.handedness and len(result.handedness) > hand_idx:
                     hand_label = result.handedness[hand_idx][0].category_name
 
-                for finger_name, tip_id in config.FINGERTIP_IDS.items():
-                    lm = landmarks[tip_id]
-                    fingertips.append(
-                        Fingertip(
-                            hand_label=hand_label,
-                            finger_name=finger_name,
-                            x=lm.x,
-                            y=lm.y,
-                            z=lm.z,
-                            timestamp=now,
-                        )
-                    )
+                landmarks = [
+                    Landmark(x=lm.x, y=lm.y, z=lm.z, score=1.0)
+                    for lm in raw_landmarks
+                ]
+                skeleton, hand_tips = build_hand_outputs(hand_label, landmarks, now)
+                hands.append(skeleton)
+                fingertips.extend(hand_tips)
 
         return FrameResult(
             fingertips=fingertips,
-            num_hands_detected=len(result.hand_landmarks) if result.hand_landmarks else 0,
+            hands=hands,
+            num_hands_detected=len(hands),
         )
 
     def close(self):

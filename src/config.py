@@ -7,6 +7,7 @@ you should tweak while testing. See README.md for a tuning walkthrough.
 """
 
 import os
+from typing import Union
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -19,26 +20,36 @@ CALIBRATION_PATH = os.path.join(PROJECT_ROOT, "data", "calibration.json")
 # Camera
 # ---------------------------------------------------------------------------
 CAMERA_INDEX = 0
+CAMERA_SOURCE: Union[int, str] = CAMERA_INDEX
 FRAME_WIDTH = 1280
 FRAME_HEIGHT = 720
 TARGET_FPS = 30
 
 # ---------------------------------------------------------------------------
-# Hand tracking (MediaPipe HandLandmarker)
+# Hand tracking (MediaPipe HandLandmarker / RTMPose)
 # ---------------------------------------------------------------------------
 NUM_HANDS = 2
-TRACKER_BACKEND = "rtmpose" # "rtmpose" | "mediapipe"
+TRACKER_BACKEND = "mediapipe"  # "mediapipe" | "rtmpose"
 MIN_HAND_DETECTION_CONFIDENCE = 0.5
 MIN_HAND_PRESENCE_CONFIDENCE = 0.5
 MIN_TRACKING_CONFIDENCE = 0.5
+MIN_LANDMARK_SCORE = 0.3
 
-# Landmark indices for fingertips (MediaPipe's 21-point hand model)
+# Landmark indices for the 21-point hand skeleton (shared by MediaPipe & RTMPose)
+WRIST_LANDMARK_ID = 0
 FINGERTIP_IDS = {
     "thumb": 4,
     "index": 8,
     "middle": 12,
     "ring": 16,
     "pinky": 20,
+}
+FINGER_PIP_IDS = {
+    "thumb": 3,
+    "index": 6,
+    "middle": 10,
+    "ring": 14,
+    "pinky": 18,
 }
 # The knuckle just below each tip -- used to estimate finger "extension"
 # and as a secondary reference point for depth-independent measurements.
@@ -53,29 +64,34 @@ FINGER_MCP_IDS = {
 # ---------------------------------------------------------------------------
 # Tap detection
 # ---------------------------------------------------------------------------
-# All of these operate on normalized landmark.y (0=top of frame, 1=bottom),
-# NOT pixels, so they're somewhat resolution independent but still depend on
-# camera distance/angle. Expect to retune per physical setup.
-
-# A tap candidate starts when downward velocity (y increasing) exceeds this,
-# in normalized-units/second.
+# Legacy frame-space thresholds (fallback when MCP/wrist landmarks are absent).
 TAP_DOWN_VELOCITY_THRESHOLD = 1.2
-
-# After the downward spike, the fingertip must nearly stop (simulate hitting
-# the surface) -- velocity magnitude must drop below this within the window.
 TAP_STOP_VELOCITY_THRESHOLD = 0.35
-
-# Then it must rebound upward (negative velocity) past this to confirm a
-# deliberate tap-and-lift, rather than the finger just resting down.
 TAP_REBOUND_VELOCITY_THRESHOLD = -0.5
 
-# Max time (seconds) allowed from the initial downward spike to confirmed
-# rebound. Real taps are fast; slow presses are more likely to be resting.
+# Hand-scale-normalized MCP-relative velocity thresholds (hand-scales/second).
+# Computing (tip.y - mcp.y) / hand_scale removes rigid whole-hand motion and
+# normalizes across camera distances.
+TAP_REL_DOWN_VELOCITY_THRESHOLD = 1.8
+TAP_REL_STOP_VELOCITY_THRESHOLD = 0.65
+TAP_REL_REBOUND_VELOCITY_THRESHOLD = -0.9
+
+# Suppress tap initiation while the wrist itself is moving fast across the desk
+# (hand-scales/second).
+WRIST_MAX_SPEED_FOR_TAP = 2.5
+
+# Minimum hand scale in normalized frame coordinates to guard division.
+MIN_HAND_SCALE = 0.03
+
+# Max time (seconds) allowed per phase transition in the tap state machine.
 TAP_MAX_DURATION_S = 0.35
 
-# Minimum time (seconds) between two taps from the SAME fingertip, to
-# suppress rapid double-fires from sensor noise.
+# Minimum time (seconds) between two taps from the SAME fingertip.
 TAP_REFRACTORY_PERIOD_S = 0.12
+
+# Minimum time (seconds) between confirmed taps on the SAME hand across
+# different fingers, suppressing sympathetic multi-finger bursts.
+HAND_TAP_SUPPRESSION_S = 0.065
 
 # Rolling window size (frames) used to compute smoothed velocity.
 VELOCITY_SMOOTHING_WINDOW = 3

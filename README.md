@@ -4,7 +4,8 @@ AirKeys is a webcam-based virtual keyboard that turns any flat surface into a ty
 
 ## What It Is
 
-Instead of carrying a physical keyboard or relying on dedicated laser-projection devices, AirKeys uses computer vision to understand where and when your fingers tap on a surface. After a quick calibration of your typing area, it maps your finger taps to a standard QWERTY layout and can output real keystrokes to your computer.
+Instead of carrying a physical keyboard or relying on dedicated laser-projection devices, AirKeys uses computer vision to understand where and when your fingers tap on a surface. After a quick calibration of your typing area, it maps your finger taps to a
+ standard QWERTY layout and can output real keystrokes to your computer.
 
 ## How It Helps
 

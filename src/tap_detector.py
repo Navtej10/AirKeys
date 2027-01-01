@@ -1,30 +1,31 @@
 """
-Velocity-signature tap detector.
+Finger-relative velocity-signature tap detector.
 
-Core idea (see project notes): a real "tap" on a surface with no physical
-key has a characteristic 3-phase vertical-velocity signature:
+A real tap on a flat surface has a characteristic 3-phase vertical-velocity
+signature:
 
-    1. DOWN SPIKE   - y-velocity increases sharply (finger descending fast)
-    2. STOP         - velocity magnitude collapses near zero (hits surface)
-    3. REBOUND      - y-velocity goes negative (finger lifts back up)
+    1. DOWN SPIKE   - fingertip moves sharply downward relative to its knuckle
+    2. STOP         - relative velocity collapses near zero (surface contact)
+    3. REBOUND      - fingertip lifts back upward
 
-We track this as a small per-fingertip state machine. A tap fires only when
-all three phases are observed within TAP_MAX_DURATION_S of each other.
-
-This is a *heuristic* first pass, not a robust final design -- expect a lot
-of false positives/negatives until tuned to your camera + lighting + surface.
-The whole point of the webcam-only prototype is to find out how bad that
-is in practice before investing in additional sensors (piezo/IR).
+To eliminate whole-hand translation false positives and multi-finger bursts:
+  - Velocity is measured on (tip.y - mcp.y) / hand_scale when skeleton context
+    is available, canceling rigid hand motion and normalizing across camera
+    distances (falling back to frame tip.y if only bare Fingertips are given).
+  - A wrist-stability gate suppresses tap detection while the hand itself is
+    translating rapidly across the desk.
+  - Same-hand cross-finger suppression picks at most one winning finger per
+    hand within HAND_TAP_SUPPRESSION_S, preventing sympathetic neighbor bursts.
 """
 
-import time
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Dict, List, Optional, Tuple
+import math
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from . import config
-from .hand_tracker import Fingertip
+from .trackers.base import Fingertip, FrameResult
 
 
 class _Phase(Enum):
@@ -40,28 +41,62 @@ class TapEvent:
     x: float
     y: float
     timestamp: float
+    strength: float = 0.0
+
+
+class _WristState:
+    """Tracks per-hand wrist speed in hand-scales/second."""
+
+    def __init__(self):
+        self.history: deque = deque(maxlen=max(config.VELOCITY_SMOOTHING_WINDOW, 2))
+
+    def update(self, wx: float, wy: float, scale: float, t: float) -> float:
+        self.history.append((wx, wy, scale, t))
+        if len(self.history) < 2:
+            return 0.0
+        x0, y0, _, t0 = self.history[0]
+        x1, y1, s1, t1 = self.history[-1]
+        dt = t1 - t0
+        if dt <= 1e-6:
+            return 0.0
+        dist = math.hypot(x1 - x0, y1 - y0)
+        return dist / dt / max(s1, config.MIN_HAND_SCALE)
 
 
 class _FingertipState:
-    """Per-fingertip rolling history + tap state machine."""
+    """Per-fingertip rolling history and tap state machine."""
 
     def __init__(self):
-        self.history = deque(maxlen=max(config.VELOCITY_SMOOTHING_WINDOW, 2))
+        self.history: deque = deque(maxlen=max(config.VELOCITY_SMOOTHING_WINDOW, 2))
         self.phase = _Phase.IDLE
-        self.phase_entered_at = 0.0
-        self.last_tap_time = 0.0
+        self.phase_entered_at = -float("inf")
+        self.last_tap_time = -float("inf")
+        self.peak_down_vy = 0.0
+        self.stop_x: Optional[float] = None
+        self.stop_y: Optional[float] = None
+        self.is_relative: Optional[bool] = None
 
-    def push(self, x: float, y: float, t: float) -> Optional[float]:
-        """Add a sample, return smoothed y-velocity (units/sec) or None."""
-        self.history.append((x, y, t))
+    def reset_phase(self):
+        self.phase = _Phase.IDLE
+        self.peak_down_vy = 0.0
+        self.stop_x = None
+        self.stop_y = None
+
+    def push(self, signal_y: float, t: float, is_relative: bool) -> Optional[float]:
+        """Record a sample and return smoothed velocity (units/sec) or None."""
+        if self.is_relative is not None and self.is_relative != is_relative:
+            self.history.clear()
+            self.reset_phase()
+        self.is_relative = is_relative
+
+        self.history.append((signal_y, t))
         if len(self.history) < 2:
             return None
 
-        # Simple smoothed velocity: compare oldest vs newest sample in window.
-        x0, y0, t0 = self.history[0]
-        x1, y1, t1 = self.history[-1]
+        y0, t0 = self.history[0]
+        y1, t1 = self.history[-1]
         dt = t1 - t0
-        if dt <= 0:
+        if dt <= 1e-6:
             return None
         return (y1 - y0) / dt
 
@@ -69,32 +104,99 @@ class _FingertipState:
 class TapDetector:
     def __init__(self):
         self._states: Dict[Tuple[str, str], _FingertipState] = {}
+        self._wrist_states: Dict[str, _WristState] = {}
+        self._last_hand_tap_time: Dict[str, float] = {}
 
     def _get_state(self, key: Tuple[str, str]) -> _FingertipState:
         if key not in self._states:
             self._states[key] = _FingertipState()
         return self._states[key]
 
-    def update(self, fingertips: List[Fingertip]) -> List[TapEvent]:
+    def _compute_wrist_motion(self, fingertips: Sequence[Fingertip]) -> Dict[str, bool]:
+        """Compute per-hand wrist translation gate once per hand per frame."""
+        moving_by_hand: Dict[str, bool] = {}
+        seen_hands = set()
+        for tip in fingertips:
+            if tip.hand_label in seen_hands:
+                continue
+            if tip.wrist_x is None or tip.wrist_y is None:
+                continue
+            seen_hands.add(tip.hand_label)
+            wrist_state = self._wrist_states.setdefault(tip.hand_label, _WristState())
+            scale = tip.hand_scale if tip.hand_scale is not None else config.MIN_HAND_SCALE
+            speed = wrist_state.update(tip.wrist_x, tip.wrist_y, scale, tip.timestamp)
+            moving_by_hand[tip.hand_label] = speed > config.WRIST_MAX_SPEED_FOR_TAP
+        return moving_by_hand
+
+    def update(self, source: Union[FrameResult, Sequence[Fingertip]]) -> List[TapEvent]:
         """
-        Feed one frame's worth of fingertips in. Returns any tap events
-        that fired as a result of this frame.
+        Feed one frame's worth of FrameResult or Fingertips. Returns confirmed
+        TapEvents for this frame after wrist gating and same-hand suppression.
         """
-        events: List[TapEvent] = []
-        now = time.time()
+        fingertips: Sequence[Fingertip] = (
+            source.fingertips if isinstance(source, FrameResult) else source
+        )
+        wrist_moving = self._compute_wrist_motion(fingertips)
+        candidates_by_hand: Dict[str, List[TapEvent]] = {}
 
         for tip in fingertips:
             key = (tip.hand_label, tip.finger_name)
             state = self._get_state(key)
-            vy = state.push(tip.x, tip.y, tip.timestamp)
+
+            if tip.score < config.MIN_LANDMARK_SCORE:
+                state.history.clear()
+                state.reset_phase()
+                continue
+
+            has_skeleton = tip.mcp_y is not None and tip.hand_scale is not None
+            if has_skeleton:
+                scale = max(tip.hand_scale, config.MIN_HAND_SCALE)
+                signal_y = (tip.y - tip.mcp_y) / scale
+                down_thresh = config.TAP_REL_DOWN_VELOCITY_THRESHOLD
+                stop_thresh = config.TAP_REL_STOP_VELOCITY_THRESHOLD
+                rebound_thresh = config.TAP_REL_REBOUND_VELOCITY_THRESHOLD
+            else:
+                signal_y = tip.y
+                down_thresh = config.TAP_DOWN_VELOCITY_THRESHOLD
+                stop_thresh = config.TAP_STOP_VELOCITY_THRESHOLD
+                rebound_thresh = config.TAP_REBOUND_VELOCITY_THRESHOLD
+
+            vy = state.push(signal_y, tip.timestamp, is_relative=has_skeleton)
+
+            if wrist_moving.get(tip.hand_label, False):
+                state.reset_phase()
+                continue
+
             if vy is None:
                 continue
 
-            event = self._advance_state_machine(state, key, tip, vy, now)
+            event = self._advance_state_machine(
+                state=state,
+                key=key,
+                tip=tip,
+                vy=vy,
+                down_thresh=down_thresh,
+                stop_thresh=stop_thresh,
+                rebound_thresh=rebound_thresh,
+            )
             if event is not None:
-                events.append(event)
+                candidates_by_hand.setdefault(tip.hand_label, []).append(event)
 
-        return events
+        return self._suppress_same_hand_bursts(candidates_by_hand)
+
+    def _suppress_same_hand_bursts(
+        self, candidates_by_hand: Dict[str, List[TapEvent]]
+    ) -> List[TapEvent]:
+        """Keep at most one winning tap per hand within HAND_TAP_SUPPRESSION_S."""
+        accepted: List[TapEvent] = []
+        for hand_label, hand_events in candidates_by_hand.items():
+            winner = max(hand_events, key=lambda ev: ev.strength)
+            last_t = self._last_hand_tap_time.get(hand_label, -float("inf"))
+            if winner.timestamp - last_t < config.HAND_TAP_SUPPRESSION_S:
+                continue
+            self._last_hand_tap_time[hand_label] = winner.timestamp
+            accepted.append(winner)
+        return accepted
 
     def _advance_state_machine(
         self,
@@ -102,38 +204,48 @@ class TapDetector:
         key: Tuple[str, str],
         tip: Fingertip,
         vy: float,
-        now: float,
+        down_thresh: float,
+        stop_thresh: float,
+        rebound_thresh: float,
     ) -> Optional[TapEvent]:
         hand_label, finger_name = key
+        now = tip.timestamp
 
-        # Refractory period: ignore everything for a bit after a fired tap.
         if now - state.last_tap_time < config.TAP_REFRACTORY_PERIOD_S:
             return None
 
         if state.phase == _Phase.IDLE:
-            if vy > config.TAP_DOWN_VELOCITY_THRESHOLD:
+            if vy > down_thresh:
                 state.phase = _Phase.DOWN_SPIKE_SEEN
                 state.phase_entered_at = now
+                state.peak_down_vy = vy
 
         elif state.phase == _Phase.DOWN_SPIKE_SEEN:
+            state.peak_down_vy = max(state.peak_down_vy, vy)
             if now - state.phase_entered_at > config.TAP_MAX_DURATION_S:
-                state.phase = _Phase.IDLE
-            elif abs(vy) < config.TAP_STOP_VELOCITY_THRESHOLD:
+                state.reset_phase()
+            elif abs(vy) < stop_thresh:
                 state.phase = _Phase.STOP_SEEN
                 state.phase_entered_at = now
+                state.stop_x = tip.x
+                state.stop_y = tip.y
 
         elif state.phase == _Phase.STOP_SEEN:
             if now - state.phase_entered_at > config.TAP_MAX_DURATION_S:
-                state.phase = _Phase.IDLE
-            elif vy < config.TAP_REBOUND_VELOCITY_THRESHOLD:
-                state.phase = _Phase.IDLE
+                state.reset_phase()
+            elif vy < rebound_thresh:
+                strength = state.peak_down_vy
+                contact_x = state.stop_x if state.stop_x is not None else tip.x
+                contact_y = state.stop_y if state.stop_y is not None else tip.y
+                state.reset_phase()
                 state.last_tap_time = now
                 return TapEvent(
                     hand_label=hand_label,
                     finger_name=finger_name,
-                    x=tip.x,
-                    y=tip.y,
-                    timestamp=tip.timestamp,
+                    x=contact_x,
+                    y=contact_y,
+                    timestamp=now,
+                    strength=strength,
                 )
 
         return None

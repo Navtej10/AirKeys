@@ -8,11 +8,12 @@ experience -- the eventual real system shows nothing on the surface itself.
 """
 
 import time
-from typing import List, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import cv2
 
-from .hand_tracker import Fingertip
+from . import config
+from .hand_tracker import Fingertip, HandSkeleton
 from .tap_detector import TapEvent
 
 _TAP_FLASH_DURATION_S = 0.25
@@ -27,8 +28,36 @@ class Visualizer:
         for t in taps:
             self._recent_taps.append((t, now))
 
-    def draw(self, frame, fingertips: List[Fingertip], hud_lines: List[str], mapped_chars=None):
+    def _draw_skeletons(self, frame, hands: Sequence[HandSkeleton]):
         h, w = frame.shape[:2]
+        for hand in hands:
+            wx, wy = int(hand.wrist.x * w), int(hand.wrist.y * h)
+            cv2.circle(frame, (wx, wy), 5, (200, 200, 200), -1)
+            for finger_name in config.FINGERTIP_IDS:
+                mcp = hand.mcp(finger_name)
+                pip = hand.pip(finger_name)
+                tip = hand.fingertip(finger_name)
+                pts = [
+                    (wx, wy),
+                    (int(mcp.x * w), int(mcp.y * h)),
+                    (int(pip.x * w), int(pip.y * h)),
+                    (int(tip.x * w), int(tip.y * h)),
+                ]
+                for a, b in zip(pts, pts[1:]):
+                    cv2.line(frame, a, b, (160, 160, 160), 1, cv2.LINE_AA)
+
+    def draw(
+        self,
+        frame,
+        fingertips: List[Fingertip],
+        hud_lines: List[str],
+        mapped_chars=None,
+        hands: Optional[Sequence[HandSkeleton]] = None,
+    ):
+        h, w = frame.shape[:2]
+
+        if hands:
+            self._draw_skeletons(frame, hands)
 
         # Fingertip dots
         for tip in fingertips:

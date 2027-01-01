@@ -11,12 +11,22 @@ import cv2
 try:
     import onnxruntime as ort
     from rtmlib import RTMDet, RTMPose
+    _RTMPOSE_AVAILABLE = True
 except ImportError:
-    print("WARNING: rtmlib or onnxruntime not installed. Please run:")
-    print("pip install rtmlib onnxruntime")
+    ort = None
+    RTMDet = None
+    RTMPose = None
+    _RTMPOSE_AVAILABLE = False
 
 from .. import config
-from .base import BaseHandTracker, Fingertip, FrameResult
+from .base import (
+    BaseHandTracker,
+    Fingertip,
+    FrameResult,
+    HandSkeleton,
+    Landmark,
+    build_hand_outputs,
+)
 
 
 class RTMPoseTracker(BaseHandTracker):
@@ -29,6 +39,11 @@ class RTMPoseTracker(BaseHandTracker):
     MAX_HANDS = getattr(config, 'NUM_HANDS', 2)
 
     def __init__(self, model_path: Optional[str] = None):
+        if not _RTMPOSE_AVAILABLE:
+            raise ImportError(
+                "RTMPoseTracker requires `rtmlib` and `onnxruntime`. "
+                "Install them or run with `--tracker mediapipe`."
+            )
         self._ensure_models_downloaded()
         
         # Determine the best provider
@@ -117,7 +132,8 @@ class RTMPoseTracker(BaseHandTracker):
         
         # 3. Post-process (update bboxes for next frame and build output)
         next_bboxes = []
-        fingertips_out = []
+        fingertips_out: List[Fingertip] = []
+        hands_out: List[HandSkeleton] = []
         num_hands = len(keypoints)
         
         for kpts, kpt_scores in zip(keypoints, scores):
@@ -150,26 +166,25 @@ class RTMPoseTracker(BaseHandTracker):
             # Assuming frame is horizontally mirrored (as in main.py laptop/desktop standard)
             # A mirrored right hand has pinky to the left -> negative cross product
             hand_label = "Right" if cross < 0 else "Left"
-            
-            # Extract fingertips (4=thumb, 8=index, 12=middle, 16=ring, 20=pinky)
-            # config.FINGERTIP_IDS has these
-            for finger_name, tip_id in config.FINGERTIP_IDS.items():
-                fingertips_out.append(
-                    Fingertip(
-                        hand_label=hand_label,
-                        finger_name=finger_name,
-                        x=kpts[tip_id, 0] / w,
-                        y=kpts[tip_id, 1] / h,
-                        z=0.0,
-                        timestamp=now,
-                        score=float(kpt_scores[tip_id])
-                    )
+
+            landmarks = [
+                Landmark(
+                    x=float(kpts[idx, 0] / w),
+                    y=float(kpts[idx, 1] / h),
+                    z=0.0,
+                    score=float(kpt_scores[idx]),
                 )
+                for idx in range(len(kpts))
+            ]
+            skeleton, hand_tips = build_hand_outputs(hand_label, landmarks, now)
+            hands_out.append(skeleton)
+            fingertips_out.extend(hand_tips)
                 
         self.last_bboxes = next_bboxes
 
         return FrameResult(
             fingertips=fingertips_out,
+            hands=hands_out,
             num_hands_detected=num_hands
         )
 

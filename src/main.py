@@ -16,6 +16,7 @@ import time
 import cv2
 
 from . import config
+from .camera import CameraSource
 from .hand_tracker import HandTracker
 from .tap_detector import TapDetector
 from .key_mapper import KeyMapper
@@ -24,17 +25,16 @@ from . import keystroke_output
 from .session_logger import SessionLogger
 
 
-def open_camera():
-    cap = cv2.VideoCapture(config.CAMERA_INDEX)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-    if not cap.isOpened():
+def open_camera(is_laptop: bool = False) -> CameraSource:
+    flip_mode = "flip_both" if is_laptop else "mirror"
+    cam = CameraSource(source=config.CAMERA_SOURCE, flip_mode=flip_mode)
+    if not cam.is_opened():
         print(
-            f"ERROR: could not open camera index {config.CAMERA_INDEX}. "
-            f"Check config.CAMERA_INDEX and that no other app is using it."
+            f"ERROR: could not open camera source {config.CAMERA_SOURCE!r}. "
+            f"Check config.CAMERA_SOURCE / --camera and that no other app is using it."
         )
         sys.exit(1)
-    return cap
+    return cam
 
 
 def run_calibration(is_laptop: bool):
@@ -51,10 +51,9 @@ def run_calibration(is_laptop: bool):
         calibration_keys = [c for row in config.QWERTY_ROWS for c in row]
     recorded = {}
 
-    with HandTracker() as tracker:
+    with HandTracker() as tracker, open_camera(is_laptop=is_laptop) as cap:
         detector = TapDetector()
         viz = Visualizer()
-        cap = open_camera()
         key_idx = 0
         start_time = time.time()
         last_calibration_time = 0.0
@@ -65,15 +64,10 @@ def run_calibration(is_laptop: bool):
                 if not ok:
                     print("Camera read failed.")
                     break
-                
-                if is_laptop:
-                    frame = cv2.flip(frame, -1) # flip both ways for laptop webcam
-                else:
-                    frame = cv2.flip(frame, 1)  # mirror for intuitive placement
 
                 ts_ms = int((time.time() - start_time) * 1000)
                 result = tracker.process(frame, ts_ms)
-                taps = detector.update(result.fingertips)
+                taps = detector.update(result)
 
                 current_char = calibration_keys[key_idx]
                 time_since = time.time() - last_calibration_time
@@ -100,7 +94,7 @@ def run_calibration(is_laptop: bool):
                         f"Tap key: '{calibration_keys[key_idx]}'  ({key_idx + 1}/{len(calibration_keys)})",
                         "SPACE = skip this key   q = abort",
                     ]
-                frame = viz.draw(frame, result.fingertips, hud)
+                frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
                 viz.register_taps(taps)
                 cv2.imshow("AirKeys - Calibration", frame)
 
@@ -113,7 +107,6 @@ def run_calibration(is_laptop: bool):
                     key_idx += 1
 
         finally:
-            cap.release()
             cv2.destroyAllWindows()
 
     mapper = KeyMapper()
@@ -134,10 +127,9 @@ def run_live(inject: bool, is_laptop: bool):
 
     config.INJECT_KEYSTROKES = inject
 
-    with HandTracker() as tracker, SessionLogger() as session_log:
+    with HandTracker() as tracker, SessionLogger() as session_log, open_camera(is_laptop=is_laptop) as cap:
         detector = TapDetector()
         viz = Visualizer()
-        cap = open_camera()
         start_time = time.time()
         typed_buffer = []
 
@@ -147,15 +139,10 @@ def run_live(inject: bool, is_laptop: bool):
                 if not ok:
                     print("Camera read failed.")
                     break
-                
-                if is_laptop:
-                    frame = cv2.flip(frame, -1)
-                else:
-                    frame = cv2.flip(frame, 1)
 
                 ts_ms = int((time.time() - start_time) * 1000)
                 result = tracker.process(frame, ts_ms)
-                taps = detector.update(result.fingertips)
+                taps = detector.update(result)
 
                 for tap in taps:
                     match = mapper.nearest_key(tap.x, tap.y)
@@ -181,14 +168,13 @@ def run_live(inject: bool, is_laptop: bool):
                     f"keystroke injection: {'ON' if inject else 'OFF (log only)'}",
                     "q = quit",
                 ]
-                frame = viz.draw(frame, result.fingertips, hud)
+                frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
                 viz.register_taps(taps)
                 cv2.imshow("AirKeys - Live", frame)
 
                 if (cv2.waitKey(1) & 0xFF) == ord("q"):
                     break
         finally:
-            cap.release()
             cv2.destroyAllWindows()
 
 
@@ -209,10 +195,16 @@ def main():
         "--tracker", choices=["rtmpose", "mediapipe"],
         help="Override the tracker backend used (default from config)",
     )
+    parser.add_argument(
+        "--camera",
+        help="Camera index (e.g. 0, 1) or video/stream URL (default from config)",
+    )
     args = parser.parse_args()
 
     if args.tracker:
         config.TRACKER_BACKEND = args.tracker
+    if args.camera is not None:
+        config.CAMERA_SOURCE = args.camera
 
     if args.calibrate:
         run_calibration(is_laptop=args.laptop)
