@@ -191,3 +191,23 @@ def test_auto_reanchor_rejects_bad_posture_and_tiny_jitter_and_supports_manual()
     forced = monitor.force_reanchor(mapper, _make_two_hand_frame(6.0, valid_shift), timestamp=6.0)
     assert forced is not None
     assert math.isclose(forced[0], 0.08, abs_tol=1e-4)
+
+
+def test_home_row_pose_ignores_swapped_mirrored_handedness_labels():
+    anchors = _synthetic_home_row_anchors(origin_x=0.20, origin_y=0.45, pitch_x=0.05)
+    frame = _make_two_hand_frame(1.0, anchors)
+    # Simulate MediaPipe flipping handedness labels on a horizontally mirrored frame.
+    for hand in frame.hands:
+        hand.hand_label = "Right" if hand.hand_label == "Left" else "Left"
+    for tip in frame.fingertips:
+        tip.hand_label = "Right" if tip.hand_label == "Left" else "Left"
+
+    monitor = HomeRowMonitor(hold_seconds=0.3)
+    settled = None
+    for i in range(6):
+        settled = monitor.update_dwell(frame, timestamp=1.0 + i * 0.1)
+    assert settled is not None
+    captured_anchors, _ = settled
+    assert math.isclose(captured_anchors["a"][0], anchors["a"][0], abs_tol=1e-5)
+    assert math.isclose(captured_anchors[";"][0], anchors[";"][0], abs_tol=1e-5)
+

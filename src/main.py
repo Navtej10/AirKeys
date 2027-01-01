@@ -53,6 +53,7 @@ def _run_home_row_calibration(is_laptop: bool):
     anchors = None
     resting_thumb = None
     space_point = None
+    switch_to_corners = False
 
     with (
         HandTracker() as tracker,
@@ -62,6 +63,7 @@ def _run_home_row_calibration(is_laptop: bool):
         detector = TapDetector(audio_monitor=audio_monitor)
         viz = Visualizer()
         start_time = time.time()
+        last_ts_ms = -1
 
         try:
             while True:
@@ -71,22 +73,23 @@ def _run_home_row_calibration(is_laptop: bool):
                     break
 
                 now = time.time()
-                ts_ms = int((now - start_time) * 1000)
+                ts_ms = max(last_ts_ms + 1, int((now - start_time) * 1000))
+                last_ts_ms = ts_ms
                 result = tracker.process(frame, ts_ms)
                 taps = detector.update(result)
 
                 if anchors is None:
                     settled = home_monitor.update_dwell(
-                        result, timestamp=now, had_taps=bool(taps)
+                        result, timestamp=now, had_taps=False
                     )
                     if settled is not None:
                         anchors, resting_thumb = settled
-                        print("Home-row pose captured. Now tap thumb for SPACE.")
+                        print("Home-row pose captured. Now tap thumb or press SPACEBAR for SPACE.")
                     pct = int(home_monitor.dwell_progress(now) * 100)
                     hud = [
                         "Step 1/2: Rest 8 fingers on home row (ASDF / JKL;)",
-                        f"Hold steady... {pct}%   (q = abort)",
-                        f"audio: {audio_monitor.status_label()}",
+                        f"Status: {home_monitor.status_reason} ({pct}%)",
+                        "c = 4-corner calibration   q = abort",
                     ]
                 else:
                     thumb_taps = [t for t in taps if t.finger_name == "thumb"]
@@ -96,7 +99,7 @@ def _run_home_row_calibration(is_laptop: bool):
                         break
                     hud = [
                         "Step 2/2: Tap either THUMB once for SPACE",
-                        "SPACEBAR on keyboard = use resting thumbs   q = abort",
+                        "SPACEBAR = use resting thumbs   q = abort",
                         f"audio: {audio_monitor.status_label()}",
                     ]
 
@@ -108,12 +111,19 @@ def _run_home_row_calibration(is_laptop: bool):
                 if k == ord("q"):
                     print("Calibration aborted.")
                     return
+                if k == ord("c") and anchors is None:
+                    switch_to_corners = True
+                    break
                 if k == ord(" ") and anchors is not None:
                     space_point = resting_thumb
                     print("SPACE calibrated from resting thumb position.")
                     break
         finally:
             cv2.destroyAllWindows()
+
+    if switch_to_corners:
+        run_calibration(is_laptop=is_laptop, use_corners=True)
+        return
 
     if anchors is None:
         return
@@ -146,6 +156,7 @@ def run_calibration(is_laptop: bool, use_corners: bool = False):
         viz = Visualizer()
         key_idx = 0
         start_time = time.time()
+        last_ts_ms = -1
         last_calibration_time = 0.0
 
         try:
@@ -155,7 +166,8 @@ def run_calibration(is_laptop: bool, use_corners: bool = False):
                     print("Camera read failed.")
                     break
 
-                ts_ms = int((time.time() - start_time) * 1000)
+                ts_ms = max(last_ts_ms + 1, int((time.time() - start_time) * 1000))
+                last_ts_ms = ts_ms
                 result = tracker.process(frame, ts_ms)
                 taps = detector.update(result)
 
@@ -243,6 +255,7 @@ def run_live(
         reanchor_monitor = HomeRowMonitor()
         viz = Visualizer()
         start_time = time.time()
+        last_ts_ms = -1
         typed_buffer = []
         last_reanchor_notice = -float("inf")
 
@@ -254,7 +267,8 @@ def run_live(
                     break
 
                 now = time.time()
-                ts_ms = int((now - start_time) * 1000)
+                ts_ms = max(last_ts_ms + 1, int((now - start_time) * 1000))
+                last_ts_ms = ts_ms
                 result = tracker.process(frame, ts_ms)
                 gate_active = posture_gate.update(result, mapper, timestamp=now)
                 taps = detector.update(result)

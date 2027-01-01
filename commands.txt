@@ -1,13 +1,15 @@
-Calibrate (Default RTMPose):
+Setup (once):
+python setup_model.py
+
+Calibrate:
+python -m src.main --calibrate
+
+Run (log only):
+python -m src.main --run
+
+Run (type into apps):
+python -m src.main --run --inject
+
+Laptop flipped camera (optional):
 python -m src.main --calibrate --laptop
-
-Run (Default RTMPose):
-python -m src.main --run --laptop
-
-
-
-Calibrate (MediaPipe):
-python -m src.main --calibrate --laptop --tracker mediapipe
-
-Run (MediaPipe):
-python -m src.main --run --laptop --tracker mediapipe
+python -m src.main --run --laptop --inject

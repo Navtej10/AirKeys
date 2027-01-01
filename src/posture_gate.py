@@ -103,10 +103,7 @@ class PostureGate:
             self._active = True
             return True
 
-        by_hand = {
-            h.hand_label: h for h in result.hands if h.hand_label in {"Left", "Right"}
-        }
-        if "Left" not in by_hand or "Right" not in by_hand:
+        if len(result.hands) < 2:
             self._valid_streak = 0
             if self._active and (timestamp - self._last_valid_time) <= self.grace_seconds:
                 return True
@@ -114,13 +111,14 @@ class PostureGate:
             self._reason = "need 2 hands"
             return False
 
-        left = by_hand["Left"]
-        right = by_hand["Right"]
+        ordered_hands = sorted(result.hands, key=lambda h: h.wrist.x)
+        left = ordered_hands[0]
+        right = ordered_hands[-1]
 
-        if left.wrist.x >= right.wrist.x:
+        if right.wrist.x - left.wrist.x < 0.05:
             self._valid_streak = 0
             self._active = False
-            self._reason = "hands crossed"
+            self._reason = "hands too close"
             return False
 
         if not (

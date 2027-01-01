@@ -461,56 +461,64 @@ class KeyMapper:
 # ----------------------------------------------------------------------
 # Home-row extraction & drift re-anchoring monitor
 # ----------------------------------------------------------------------
-def extract_home_row_pose(
+def _extract_home_row_pose_with_reason(
     result: FrameResult,
-) -> Optional[Tuple[Dict[str, Tuple[float, float]], Tuple[float, float]]]:
+) -> Tuple[Optional[Tuple[Dict[str, Tuple[float, float]], Tuple[float, float]]], str]:
     """
-    Validate that Left and Right hands are in a clean home-row typing pose.
+    Validate that 2 hands are in a clean home-row typing pose.
 
-    Returns (anchors_by_char, thumb_midpoint) or None if pose is invalid.
+    Hands are paired spatially (smaller wrist.x = keyboard-left, larger wrist.x
+    = keyboard-right) so mirrored/unmirrored webcam handedness labels never
+    block calibration or re-anchoring.
     """
-    by_hand: Dict[str, HandSkeleton] = {
-        h.hand_label: h for h in result.hands if h.hand_label in {"Left", "Right"}
-    }
-    if "Left" not in by_hand or "Right" not in by_hand:
-        return None
+    if len(result.hands) < 2:
+        return None, f"Need 2 hands (seeing {len(result.hands)})"
 
-    left = by_hand["Left"]
-    right = by_hand["Right"]
+    ordered_hands = sorted(result.hands, key=lambda h: h.wrist.x)
+    left, right = ordered_hands[0], ordered_hands[-1]
+    if right.wrist.x - left.wrist.x < 0.05:
+        return None, "Separate left and right hands"
 
     anchors: Dict[str, Tuple[float, float]] = {}
-    left_xs = []
     for finger_name, char in config.HOME_ROW_LEFT_FINGERS.items():
         tip = left.fingertip(finger_name)
         if tip.score < config.MIN_LANDMARK_SCORE:
-            return None
+            return None, "Left hand confidence too low"
         anchors[char] = (tip.x, tip.y)
-        left_xs.append(tip.x)
 
-    right_xs = []
     for finger_name, char in config.HOME_ROW_RIGHT_FINGERS.items():
         tip = right.fingertip(finger_name)
         if tip.score < config.MIN_LANDMARK_SCORE:
-            return None
+            return None, "Right hand confidence too low"
         anchors[char] = (tip.x, tip.y)
-        right_xs.append(tip.x)
 
-    # Enforce natural left-to-right ordering: a < s < d < f < j < k < l < ;
-    all_xs = left_xs + right_xs
-    if any(a >= b for a, b in zip(all_xs, all_xs[1:])):
-        return None
+    # Validate macro left-to-right hand span without failing on tiny adjacent-finger x overlap.
+    if anchors["a"][0] >= anchors["f"][0]:
+        return None, "Spread left fingers (pinky left of index)"
+    if anchors["j"][0] >= anchors[";"][0]:
+        return None, "Spread right fingers (index left of pinky)"
+    if anchors["f"][0] >= anchors["j"][0]:
+        return None, "Keep left hand to the left of right hand"
 
     # Check row tilt stays within REANCHOR_MAX_TILT_DEG.
     dx = anchors[";"][0] - anchors["a"][0]
     dy = anchors[";"][1] - anchors["a"][1]
     angle_deg = abs(math.degrees(math.atan2(dy, max(dx, 1e-6))))
     if angle_deg > config.REANCHOR_MAX_TILT_DEG:
-        return None
+        return None, f"Level hands (tilt {angle_deg:.0f} deg)"
 
     l_thumb = left.fingertip("thumb")
     r_thumb = right.fingertip("thumb")
     thumb_mid = (0.5 * (l_thumb.x + r_thumb.x), 0.5 * (l_thumb.y + r_thumb.y))
-    return anchors, thumb_mid
+    return (anchors, thumb_mid), "ok"
+
+
+def extract_home_row_pose(
+    result: FrameResult,
+) -> Optional[Tuple[Dict[str, Tuple[float, float]], Tuple[float, float]]]:
+    """Return (anchors_by_char, thumb_midpoint) or None if pose is invalid."""
+    pose, _ = _extract_home_row_pose_with_reason(result)
+    return pose
 
 
 class HomeRowMonitor:
@@ -534,6 +542,7 @@ class HomeRowMonitor:
         self._accum_anchors: Dict[str, List[Tuple[float, float]]] = {}
         self._accum_thumbs: List[Tuple[float, float]] = []
         self._last_reanchor_time: float = -float("inf")
+        self.status_reason: str = "Need 2 hands"
 
     def reset_dwell(self):
         self._dwell_start = None
@@ -553,11 +562,13 @@ class HomeRowMonitor:
         """
         if had_taps:
             self.reset_dwell()
+            self.status_reason = "Hold still (tap detected)"
             return None
 
-        pose = extract_home_row_pose(result)
+        pose, reason = _extract_home_row_pose_with_reason(result)
         if pose is None:
             self.reset_dwell()
+            self.status_reason = reason
             return None
 
         anchors, thumb_mid = pose
@@ -571,6 +582,7 @@ class HomeRowMonitor:
             )
             if max_move > self.stillness_max_delta:
                 self.reset_dwell()
+                self.status_reason = "Hold hands steady"
 
         if self._dwell_start is None:
             self._dwell_start = timestamp
@@ -581,7 +593,10 @@ class HomeRowMonitor:
         self._accum_thumbs.append(thumb_mid)
 
         if (timestamp - self._dwell_start) < self.hold_seconds:
+            self.status_reason = "Hold steady..."
             return None
+
+        self.status_reason = "Captured!"
 
         averaged_anchors = {
             ch: (
