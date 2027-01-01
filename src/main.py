@@ -18,9 +18,11 @@ import cv2
 from . import config
 from .audio_tap import AudioTapMonitor
 from .camera import CameraSource
+from .decoder import WordDecoder
 from .hand_tracker import HandTracker
 from .tap_detector import TapDetector
 from .key_mapper import HomeRowMonitor, KeyMapper
+from .posture_gate import GlobalPauseHotkey, PostureGate
 from .visualizer import Visualizer
 from . import keystroke_output
 from .session_logger import SessionLogger
@@ -205,7 +207,12 @@ def run_calibration(is_laptop: bool, use_corners: bool = False):
     print(f"Explicitly calibrated {len(recorded)}/{len(calibration_keys)} keys.")
 
 
-def run_live(inject: bool, is_laptop: bool):
+def run_live(
+    inject: bool,
+    is_laptop: bool,
+    raw_mode: bool = False,
+    use_posture_gate: bool = True,
+):
     mapper = KeyMapper()
     if not mapper.load():
         print(
@@ -216,9 +223,19 @@ def run_live(inject: bool, is_laptop: bool):
 
     config.INJECT_KEYSTROKES = inject
 
+    posture_gate = PostureGate(enabled=use_posture_gate and config.POSTURE_GATE_ENABLED)
+    decoder = WordDecoder(enabled=(not raw_mode) and config.AUTOCORRECT_ENABLED)
+
+    def _on_hotkey():
+        paused = posture_gate.toggle_manual_pause()
+        if paused:
+            decoder.clear()
+        print(f"Manual pause toggled -> {'PAUSED' if paused else 'RESUMED'}")
+
     with (
         HandTracker() as tracker,
         AudioTapMonitor(enabled=config.AUDIO_ENABLED) as audio_monitor,
+        GlobalPauseHotkey(config.PAUSE_HOTKEY, _on_hotkey),
         SessionLogger() as session_log,
         open_camera(is_laptop=is_laptop) as cap,
     ):
@@ -239,6 +256,7 @@ def run_live(inject: bool, is_laptop: bool):
                 now = time.time()
                 ts_ms = int((now - start_time) * 1000)
                 result = tracker.process(frame, ts_ms)
+                gate_active = posture_gate.update(result, mapper, timestamp=now)
                 taps = detector.update(result)
 
                 shift = reanchor_monitor.try_auto_reanchor(
@@ -248,44 +266,90 @@ def run_live(inject: bool, is_laptop: bool):
                     last_reanchor_notice = now
                     print(f"Auto re-anchored layout by dx={shift[0]:+.3f}, dy={shift[1]:+.3f}")
 
-                for tap in taps:
-                    match = mapper.nearest_key(
-                        tap.x,
-                        tap.y,
-                        finger_name=tap.finger_name,
-                        hand_label=tap.hand_label,
-                    )
-                    char, dist = match if match is not None else (None, None)
+                if gate_active:
+                    for tap in taps:
+                        cands = mapper.candidates(
+                            tap.x,
+                            tap.y,
+                            finger_name=tap.finger_name,
+                            hand_label=tap.hand_label,
+                            top_k=config.DECODER_TOP_K_CANDIDATES,
+                        )
+                        if not cands:
+                            session_log.log_tap(
+                                tap.hand_label,
+                                tap.finger_name,
+                                tap.x,
+                                tap.y,
+                                None,
+                                None,
+                                fusion_mode=tap.fusion_mode,
+                            )
+                            continue
 
-                    session_log.log_tap(
-                        tap.hand_label,
-                        tap.finger_name,
-                        tap.x,
-                        tap.y,
-                        char,
-                        dist,
-                        fusion_mode=tap.fusion_mode,
-                    )
+                        char = cands[0].char
+                        dist = cands[0].distance
 
-                    if char is None:
-                        continue
+                        if char in {"SPACE", "ENTER"}:
+                            commit = decoder.commit_word(terminator=char)
+                            session_log.log_tap(
+                                tap.hand_label,
+                                tap.finger_name,
+                                tap.x,
+                                tap.y,
+                                char,
+                                dist,
+                                fusion_mode=tap.fusion_mode,
+                                event_type="commit",
+                                decoded_text=commit.final,
+                            )
+                            if commit.changed:
+                                if commit.backspaces:
+                                    del typed_buffer[-commit.backspaces:]
+                                typed_buffer.extend(list(commit.final))
+                                if inject:
+                                    keystroke_output.replace_word(
+                                        commit.backspaces, commit.final
+                                    )
+                                print(
+                                    f"word-fix '{commit.raw}' -> '{commit.final}' "
+                                    f"(mode={tap.fusion_mode})"
+                                )
+                            else:
+                                print(
+                                    f"tap -> '{char}'  (dist={dist:.3f}, "
+                                    f"hand={tap.hand_label}, finger={tap.finger_name}, "
+                                    f"mode={tap.fusion_mode})"
+                                )
+                            typed_buffer.append(" " if char == "SPACE" else "\n")
+                            if inject:
+                                keystroke_output.type_character(char)
+                        else:
+                            action = decoder.push_tap(cands)
+                            session_log.log_tap(
+                                tap.hand_label,
+                                tap.finger_name,
+                                tap.x,
+                                tap.y,
+                                char,
+                                dist,
+                                fusion_mode=tap.fusion_mode,
+                            )
+                            if action == "BACKSPACE":
+                                if typed_buffer:
+                                    typed_buffer.pop()
+                            elif action is not None:
+                                typed_buffer.append(action)
 
-                    if char == "SPACE":
-                        typed_buffer.append(" ")
-                    elif char == "BACKSPACE":
-                        if typed_buffer:
-                            typed_buffer.pop()
-                    elif char == "ENTER":
-                        typed_buffer.append("\n")
-                    else:
-                        typed_buffer.append(char)
-                    typed_buffer[:] = typed_buffer[-40:]
+                            print(
+                                f"tap -> '{char}'  (dist={dist:.3f}, "
+                                f"hand={tap.hand_label}, finger={tap.finger_name}, "
+                                f"mode={tap.fusion_mode})"
+                            )
+                            if inject:
+                                keystroke_output.type_character(char)
 
-                    print(f"tap -> '{char}'  (dist={dist:.3f}, "
-                          f"hand={tap.hand_label}, finger={tap.finger_name}, "
-                          f"mode={tap.fusion_mode})")
-                    if inject:
-                        keystroke_output.type_character(char)
+                        typed_buffer[:] = typed_buffer[-40:]
 
                 reanchor_status = (
                     "RE-ANCHORED"
@@ -293,11 +357,11 @@ def run_live(inject: bool, is_laptop: bool):
                     else "ready"
                 )
                 hud = [
-                    f"hands detected: {result.num_hands_detected} | drift: {reanchor_status}",
-                    f"audio: {audio_monitor.status_label()}",
+                    f"gate: {posture_gate.status_label()} | drift: {reanchor_status}",
+                    f"audio: {audio_monitor.status_label()} | autocorrect: {'ON' if decoder.enabled else 'RAW'}",
                     f"buffer: {''.join(typed_buffer).replace(chr(10), ' ')}",
-                    f"keystroke injection: {'ON' if inject else 'OFF (log only)'}",
-                    "r = re-anchor now   q = quit",
+                    f"inject: {'ON' if inject else 'OFF'} | hotkey: {config.PAUSE_HOTKEY}",
+                    "p = pause   w = raw/auto   r = re-anchor   q = quit",
                 ]
                 frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
                 viz.register_taps(taps)
@@ -306,6 +370,12 @@ def run_live(inject: bool, is_laptop: bool):
                 k = cv2.waitKey(1) & 0xFF
                 if k == ord("q"):
                     break
+                if k == ord("p"):
+                    _on_hotkey()
+                if k == ord("w"):
+                    decoder.enabled = not decoder.enabled
+                    decoder.clear()
+                    print(f"Autocorrect -> {'ON' if decoder.enabled else 'RAW'}")
                 if k == ord("r"):
                     forced = reanchor_monitor.force_reanchor(mapper, result, timestamp=now)
                     if forced is not None:
@@ -346,6 +416,16 @@ def main():
         action="store_true",
         help="Use legacy tap-by-tap / 4-corner calibration instead of home-row pose",
     )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable word-level autocorrect and emit raw provisional keys only",
+    )
+    parser.add_argument(
+        "--no-posture-gate",
+        action="store_true",
+        help="Disable two-hand typing-posture safety lock (allow single-hand taps)",
+    )
     args = parser.parse_args()
 
     if args.tracker:
@@ -358,7 +438,12 @@ def main():
     if args.calibrate:
         run_calibration(is_laptop=args.laptop, use_corners=args.corners)
     elif args.run:
-        run_live(inject=args.inject, is_laptop=args.laptop)
+        run_live(
+            inject=args.inject,
+            is_laptop=args.laptop,
+            raw_mode=args.raw,
+            use_posture_gate=not args.no_posture_gate,
+        )
 
 
 if __name__ == "__main__":

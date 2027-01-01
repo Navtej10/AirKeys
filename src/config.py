@@ -197,3 +197,23 @@ REANCHOR_MIN_SHIFT_PITCHES = 0.25
 REANCHOR_STILLNESS_MAX_DELTA = 0.008
 REANCHOR_MAX_TILT_DEG = 25.0
 
+# ---------------------------------------------------------------------------
+# Posture safety gate & global pause hotkey
+# ---------------------------------------------------------------------------
+POSTURE_GATE_ENABLED = True
+POSTURE_ZONE_MARGIN_PITCHES = 2.5
+POSTURE_ACTIVATE_FRAMES = 2
+POSTURE_GRACE_S = 0.20
+PAUSE_HOTKEY = "<ctrl>+<alt>+k"
+
+# ---------------------------------------------------------------------------
+# Probabilistic word decoder
+# ---------------------------------------------------------------------------
+AUTOCORRECT_ENABLED = True
+DECODER_BEAM_WIDTH = 32
+DECODER_TOP_K_CANDIDATES = 6
+DECODER_FREQ_WEIGHT = 0.45
+DECODER_MIN_REWRITE_MARGIN = 1.1
+DECODER_EDIT_PENALTY = -3.0
+DECODER_OOV_PENALTY = -2.5
+

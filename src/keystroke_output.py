@@ -47,3 +47,30 @@ def type_character(char: str):
         return
 
     controller.type(char)
+
+
+def send_backspaces(count: int):
+    """Send `count` backspace key presses to the OS, if enabled."""
+    if not config.INJECT_KEYSTROKES or count <= 0:
+        return
+    from pynput.keyboard import Key
+
+    controller = _get_controller()
+    for _ in range(count):
+        controller.tap(Key.backspace)
+
+
+def type_text(text: str):
+    """Send a multi-character string to the OS, if enabled."""
+    if not config.INJECT_KEYSTROKES or not text:
+        return
+    controller = _get_controller()
+    controller.type(text)
+
+
+def replace_word(backspace_count: int, replacement: str):
+    """Replace a previously typed provisional word with its decoded correction."""
+    if not config.INJECT_KEYSTROKES:
+        return
+    send_backspaces(backspace_count)
+    type_text(replacement)

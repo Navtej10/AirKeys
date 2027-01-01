@@ -33,12 +33,32 @@ class SessionLogger:
         self._file = open(self.path, "w", newline="")
         self._writer = csv.writer(self._file)
         self._writer.writerow(
-            ["timestamp", "hand", "finger", "x", "y", "matched_char", "match_distance", "fusion_mode"]
+            [
+                "timestamp",
+                "hand",
+                "finger",
+                "x",
+                "y",
+                "matched_char",
+                "match_distance",
+                "fusion_mode",
+                "event_type",
+                "decoded_text",
+            ]
         )
 
-    def log_tap(self, hand_label: str, finger_name: str, x: float, y: float,
-                matched_char: Optional[str], match_distance: Optional[float],
-                fusion_mode: str = ""):
+    def log_tap(
+        self,
+        hand_label: str,
+        finger_name: str,
+        x: float,
+        y: float,
+        matched_char: Optional[str],
+        match_distance: Optional[float],
+        fusion_mode: str = "",
+        event_type: str = "tap",
+        decoded_text: str = "",
+    ):
         self._writer.writerow([
             f"{time.time():.3f}",
             hand_label,
@@ -48,6 +68,8 @@ class SessionLogger:
             matched_char if matched_char is not None else "",
             f"{match_distance:.4f}" if match_distance is not None else "",
             fusion_mode,
+            event_type,
+            decoded_text,
         ])
         self._file.flush()  # so a crash mid-session doesn't lose data
 
