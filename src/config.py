@@ -159,3 +159,41 @@ QWERTY_LOGICAL_LAYOUT = {
     3: (1.25, 3.0),     # zxcvbnm,./
 }
 
+# Spatial positions (lx, ly) for non-alphanumeric essential keys in the same
+# logical key-unit coordinate system.
+SPECIAL_KEYS_LOGICAL = {
+    "BACKSPACE": (11.1, 0.0),
+    "ENTER": (11.0, 2.0),
+    "SPACE": (5.25, 4.0),
+}
+SPACEBAR_LOGICAL_SPAN = ((3.5, 4.0), (7.0, 4.0))
+
+# Home-row fingers used for natural 2-hand calibration and re-anchoring.
+HOME_ROW_LEFT_FINGERS = {
+    "pinky": "a",
+    "ring": "s",
+    "middle": "d",
+    "index": "f",
+}
+HOME_ROW_RIGHT_FINGERS = {
+    "index": "j",
+    "middle": "k",
+    "ring": "l",
+    "pinky": ";",
+}
+
+DEFAULT_ROW_ASPECT_RATIO = 1.05
+HOME_ROW_CALIBRATION_HOLD_S = 1.0
+HOME_ROW_STILLNESS_MAX_DELTA = 0.01
+
+# Probabilistic key lookup & out-of-bounds rejection
+MAX_KEY_DISTANCE_PITCHES = 1.35
+KEY_SPATIAL_SIGMA_PITCHES = 0.55
+
+# Automatic rest-pose drift re-anchoring
+REANCHOR_HOLD_S = 0.8
+REANCHOR_COOLDOWN_S = 2.0
+REANCHOR_MIN_SHIFT_PITCHES = 0.25
+REANCHOR_STILLNESS_MAX_DELTA = 0.008
+REANCHOR_MAX_TILT_DEG = 25.0
+

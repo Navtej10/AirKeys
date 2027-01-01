@@ -20,7 +20,7 @@ from .audio_tap import AudioTapMonitor
 from .camera import CameraSource
 from .hand_tracker import HandTracker
 from .tap_detector import TapDetector
-from .key_mapper import KeyMapper
+from .key_mapper import HomeRowMonitor, KeyMapper
 from .visualizer import Visualizer
 from . import keystroke_output
 from .session_logger import SessionLogger
@@ -38,14 +38,97 @@ def open_camera(is_laptop: bool = False) -> CameraSource:
     return cam
 
 
-def run_calibration(is_laptop: bool):
+def _run_home_row_calibration(is_laptop: bool):
     """
-    Guided calibration: prompts the user to tap keys.
-    If laptop mode is true, prompts for 4 corner keys. Otherwise prompts for all keys.
-    Whichever fingertip triggers a confirmed tap event while a key is
-    "active" gets recorded as that key's position. Press SPACE to skip a key
-    you don't want to calibrate (it'll be extrapolated later), 'q' to abort.
+    Two-step natural bare-desk calibration:
+      1. Hold 8 fingers steadily on home row (ASDF / JKL;) for ~1s.
+      2. Tap either thumb once for SPACE (or press SPACE to use resting thumbs).
     """
+    home_monitor = HomeRowMonitor(
+        hold_seconds=config.HOME_ROW_CALIBRATION_HOLD_S,
+        stillness_max_delta=config.HOME_ROW_STILLNESS_MAX_DELTA,
+    )
+    anchors = None
+    resting_thumb = None
+    space_point = None
+
+    with (
+        HandTracker() as tracker,
+        AudioTapMonitor(enabled=config.AUDIO_ENABLED) as audio_monitor,
+        open_camera(is_laptop=is_laptop) as cap,
+    ):
+        detector = TapDetector(audio_monitor=audio_monitor)
+        viz = Visualizer()
+        start_time = time.time()
+
+        try:
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    print("Camera read failed.")
+                    break
+
+                now = time.time()
+                ts_ms = int((now - start_time) * 1000)
+                result = tracker.process(frame, ts_ms)
+                taps = detector.update(result)
+
+                if anchors is None:
+                    settled = home_monitor.update_dwell(
+                        result, timestamp=now, had_taps=bool(taps)
+                    )
+                    if settled is not None:
+                        anchors, resting_thumb = settled
+                        print("Home-row pose captured. Now tap thumb for SPACE.")
+                    pct = int(home_monitor.dwell_progress(now) * 100)
+                    hud = [
+                        "Step 1/2: Rest 8 fingers on home row (ASDF / JKL;)",
+                        f"Hold steady... {pct}%   (q = abort)",
+                        f"audio: {audio_monitor.status_label()}",
+                    ]
+                else:
+                    thumb_taps = [t for t in taps if t.finger_name == "thumb"]
+                    if thumb_taps:
+                        space_point = (thumb_taps[0].x, thumb_taps[0].y)
+                        print(f"SPACE calibrated via thumb tap -> ({space_point[0]:.3f}, {space_point[1]:.3f})")
+                        break
+                    hud = [
+                        "Step 2/2: Tap either THUMB once for SPACE",
+                        "SPACEBAR on keyboard = use resting thumbs   q = abort",
+                        f"audio: {audio_monitor.status_label()}",
+                    ]
+
+                frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
+                viz.register_taps(taps)
+                cv2.imshow("AirKeys - Calibration", frame)
+
+                k = cv2.waitKey(1) & 0xFF
+                if k == ord("q"):
+                    print("Calibration aborted.")
+                    return
+                if k == ord(" ") and anchors is not None:
+                    space_point = resting_thumb
+                    print("SPACE calibrated from resting thumb position.")
+                    break
+        finally:
+            cv2.destroyAllWindows()
+
+    if anchors is None:
+        return
+
+    mapper = KeyMapper()
+    mapper.build_from_home_row(anchors, space_point=space_point)
+    mapper.save()
+    print(f"\nHome-row calibration saved to {config.CALIBRATION_PATH}")
+    print(f"Mapped {len(mapper.key_centers)} keys (pitch_x={mapper.key_pitch_x:.3f}, pitch_y={mapper.key_pitch_y:.3f}).")
+
+
+def run_calibration(is_laptop: bool, use_corners: bool = False):
+    """Run natural home-row calibration (default) or 4-corner/per-key fallback."""
+    if not use_corners:
+        _run_home_row_calibration(is_laptop=is_laptop)
+        return
+
     if is_laptop:
         calibration_keys = config.LAPTOP_CALIBRATION_KEYS
     else:
@@ -140,9 +223,11 @@ def run_live(inject: bool, is_laptop: bool):
         open_camera(is_laptop=is_laptop) as cap,
     ):
         detector = TapDetector(audio_monitor=audio_monitor)
+        reanchor_monitor = HomeRowMonitor()
         viz = Visualizer()
         start_time = time.time()
         typed_buffer = []
+        last_reanchor_notice = -float("inf")
 
         try:
             while True:
@@ -151,12 +236,25 @@ def run_live(inject: bool, is_laptop: bool):
                     print("Camera read failed.")
                     break
 
-                ts_ms = int((time.time() - start_time) * 1000)
+                now = time.time()
+                ts_ms = int((now - start_time) * 1000)
                 result = tracker.process(frame, ts_ms)
                 taps = detector.update(result)
 
+                shift = reanchor_monitor.try_auto_reanchor(
+                    mapper, result, timestamp=now, had_taps=bool(taps)
+                )
+                if shift is not None:
+                    last_reanchor_notice = now
+                    print(f"Auto re-anchored layout by dx={shift[0]:+.3f}, dy={shift[1]:+.3f}")
+
                 for tap in taps:
-                    match = mapper.nearest_key(tap.x, tap.y)
+                    match = mapper.nearest_key(
+                        tap.x,
+                        tap.y,
+                        finger_name=tap.finger_name,
+                        hand_label=tap.hand_label,
+                    )
                     char, dist = match if match is not None else (None, None)
 
                     session_log.log_tap(
@@ -172,27 +270,47 @@ def run_live(inject: bool, is_laptop: bool):
                     if char is None:
                         continue
 
-                    typed_buffer.append(char)
+                    if char == "SPACE":
+                        typed_buffer.append(" ")
+                    elif char == "BACKSPACE":
+                        if typed_buffer:
+                            typed_buffer.pop()
+                    elif char == "ENTER":
+                        typed_buffer.append("\n")
+                    else:
+                        typed_buffer.append(char)
                     typed_buffer[:] = typed_buffer[-40:]
+
                     print(f"tap -> '{char}'  (dist={dist:.3f}, "
                           f"hand={tap.hand_label}, finger={tap.finger_name}, "
                           f"mode={tap.fusion_mode})")
                     if inject:
                         keystroke_output.type_character(char)
 
+                reanchor_status = (
+                    "RE-ANCHORED"
+                    if (now - last_reanchor_notice) < 1.5
+                    else "ready"
+                )
                 hud = [
-                    f"hands detected: {result.num_hands_detected}",
+                    f"hands detected: {result.num_hands_detected} | drift: {reanchor_status}",
                     f"audio: {audio_monitor.status_label()}",
-                    f"buffer: {''.join(typed_buffer)}",
+                    f"buffer: {''.join(typed_buffer).replace(chr(10), ' ')}",
                     f"keystroke injection: {'ON' if inject else 'OFF (log only)'}",
-                    "q = quit",
+                    "r = re-anchor now   q = quit",
                 ]
                 frame = viz.draw(frame, result.fingertips, hud, hands=result.hands)
                 viz.register_taps(taps)
                 cv2.imshow("AirKeys - Live", frame)
 
-                if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                k = cv2.waitKey(1) & 0xFF
+                if k == ord("q"):
                     break
+                if k == ord("r"):
+                    forced = reanchor_monitor.force_reanchor(mapper, result, timestamp=now)
+                    if forced is not None:
+                        last_reanchor_notice = now
+                        print(f"Manual re-anchor dx={forced[0]:+.3f}, dy={forced[1]:+.3f}")
         finally:
             cv2.destroyAllWindows()
 
@@ -223,6 +341,11 @@ def main():
         action="store_true",
         help="Disable microphone acoustic tap fusion and run in vision-only mode",
     )
+    parser.add_argument(
+        "--corners",
+        action="store_true",
+        help="Use legacy tap-by-tap / 4-corner calibration instead of home-row pose",
+    )
     args = parser.parse_args()
 
     if args.tracker:
@@ -233,7 +356,7 @@ def main():
         config.AUDIO_ENABLED = False
 
     if args.calibrate:
-        run_calibration(is_laptop=args.laptop)
+        run_calibration(is_laptop=args.laptop, use_corners=args.corners)
     elif args.run:
         run_live(inject=args.inject, is_laptop=args.laptop)
 
